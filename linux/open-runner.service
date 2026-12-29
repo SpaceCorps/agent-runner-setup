@@ -1,0 +1,11 @@
+[Unit]
+Description=Open Runner web page
+
+[Service]
+# Listens on the home network. The address is looked up at each start; without a network it fails and is tried again.
+ExecStart=/bin/sh -c 'ip=$$(ip -j -4 route get 1.1.1.1 | jq -er ".[0].prefsrc") && exec "$$HOME/.cargo/bin/open-runner" --host local web --listen "$$ip:7878"'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
