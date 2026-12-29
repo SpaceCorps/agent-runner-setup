@@ -4,6 +4,11 @@ Scripts that turn a fresh Windows 11 Pro PC into a clean, always-on build machin
 
 **Read the scripts before running them.** They remove apps and turn off automatic updates.
 
+## Other guides
+
+- [BIOS settings](docs/bios.md): give the built-in graphics less RAM, and power on after a power cut.
+- [Ubuntu Server instead of Windows](linux/README.md): USB stick, install and setup script, for a box that only runs jobs.
+
 ## Run
 
 1. Finish Windows setup and install the updates you want in Settings > Windows Update.
