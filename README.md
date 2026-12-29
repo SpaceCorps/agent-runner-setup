@@ -45,7 +45,7 @@ The administrator step writes a log to `%TEMP%\windows-node-setup.log`.
 ## Known limits
 
 - Defender definitions still update, and some apps update themselves. Microsoft can occasionally push an update despite the policy.
-- On the first machine, removing the preinstalled app copies failed with "Access is denied". The script reports this and carries on; only new user accounts are affected.
+- Removing the preinstalled app copies failed with "Access is denied" when the script was started from inside another app, and worked from a normal terminal. The script reports a failure and carries on.
 
 ## Undo
 
