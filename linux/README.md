@@ -43,9 +43,34 @@ Set the graphics memory and power settings from [docs/bios.md](../docs/bios.md),
 - Tick **Install OpenSSH server**.
 - Skip the featured snaps. Remove the stick and reboot.
 
-## 4. Set up
+## 4. Sign in with a key
 
-From another computer, sign in with `ssh user@address`, then:
+On your own computer, in PowerShell, make a key for the box and add it. Use the user name and address of the box. The
+second command asks for the password of the box, once.
+
+```powershell
+ssh-keygen -t ed25519 -f $HOME\.ssh\id_ed25519_box
+```
+
+```powershell
+Get-Content $HOME\.ssh\id_ed25519_box.pub | ssh user@address "umask 077; mkdir -p ~/.ssh; tr -d '\r' >> ~/.ssh/authorized_keys"
+```
+
+Then add this to `~/.ssh/config`, so that `ssh box` is enough:
+
+```
+Host box
+  HostName address
+  User user
+  IdentityFile ~/.ssh/id_ed25519_box
+  IdentitiesOnly yes
+```
+
+Reserve the address for the box in your router's DHCP settings, or it can change one day.
+
+## 5. Set up
+
+On the box (`ssh box`):
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/SpaceCorps/windows-node-setup/main/linux/setup.sh
@@ -53,11 +78,81 @@ sudo bash setup.sh
 sudo reboot
 ```
 
-[setup.sh](setup.sh) turns off automatic updates and sleep, and installs SSH, Docker, Git, the GitHub CLI, Rust's
-`rustup` and Tailscale. Read it before you run it. Then join your network:
+[setup.sh](setup.sh) turns off automatic updates and sleep, stops unplugged network ports from delaying each start by two
+minutes, and installs SSH, Docker, Git, the GitHub CLI, `jq` and Rust's `rustup`. Read it before you run it.
+
+**Optional: `sudo` without a password**, for example to let a coding agent look after the box. Whoever can sign in as this
+user, or has the key, then controls the whole box. (Members of the `docker` group nearly do already.)
 
 ```bash
-sudo tailscale up
+echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/$USER-nopasswd
+sudo chmod 440 /etc/sudoers.d/$USER-nopasswd && sudo visudo -c
+```
+
+Delete that file to undo it.
+
+## 6. Open Runner (optional)
+
+[Open Runner](https://github.com/SpaceCorps/open-runner) runs builds and tests on the box, in containers with limits. You
+need access to its repository. On the box:
+
+```bash
+gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git
+rustup default stable
+git clone https://github.com/SpaceCorps/open-runner && cd open-runner
+cargo install --locked --path .
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.profile && . ~/.profile
+open-runner --host local check
+open-runner --host local budget 24G    # memory for all jobs together; this is for a box with 32 GB
+```
+
+The GitHub sign-in stays on the box and reaches every repository your account can, so don't share the box.
+
+Clone on the box itself. A copy made by Git on Windows can get Windows line endings, and then every command fails with
+`: not found`.
+
+### Its web page
+
+Choose a login, then keep the page running with [open-runner.service](open-runner.service):
+
+```bash
+open-runner set-login yourname
+mkdir -p ~/.config/systemd/user
+curl -fsSL https://raw.githubusercontent.com/SpaceCorps/windows-node-setup/main/linux/open-runner.service -o ~/.config/systemd/user/open-runner.service
+systemctl --user daemon-reload
+systemctl --user enable --now open-runner
+```
+
+Open `http://address:7878/` from a computer on the same network. **Whoever signs in can run any command on the box**, and
+the page is not encrypted: use a password that you use nowhere else, and never open this port to the internet.
+
+### GitHub Actions on the page (optional)
+
+List the repositories in `~/.config/open-runner/config.toml`:
+
+```toml
+actions = ["owner/app"]
+```
+
+Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for them with **Actions: read-only**,
+and paste it into a file that only you can read:
+
+```bash
+install -m 600 /dev/null ~/.config/open-runner/github-token
+nano ~/.config/open-runner/github-token
+systemctl --user restart open-runner
+```
+
+## 7. Check
+
+Reboot. The web page should open without anyone signing in to the box first. Then, on the box:
+
+```bash
+systemd-analyze                              # about half a minute, not over two
+systemctl --failed                           # nothing
+systemctl is-active docker ssh
+systemctl --user is-active open-runner
+open-runner --host local run -- echo works
 ```
 
 ## Desktop over Chrome Remote Desktop (optional)
