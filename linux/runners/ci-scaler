@@ -1,0 +1,54 @@
+#!/bin/bash
+# Keeps, for every GitHub owner, one runner waiting for work for as long as the machine has room for one more job, and none when it is nearly full.
+# A runner takes one job at a time, so the runners are the slots: folders in /home/ghrunner, units actions.runner.<owner>.<name>. A busy one is never stopped.
+# An owner's queued job can only go to that owner's runner, so each owner keeps its own waiting slot; the memory and load limits are shared by all.
+set -u
+threads=$(nproc)
+START_MB=8000   # memory that must be free before another slot opens
+STOP_MB=5000    # below this, idle slots close
+SETTLE=40       # seconds between two starts: a build needs a while before its memory shows
+last=0
+units() { systemctl list-unit-files --plain --no-legend 'actions.runner.*' | awk '{ print $1 }' | sort -V; }
+owner() { local u=${1#actions.runner.}; echo "${u%%.*}"; }
+# A job runs in a process of its own, called Runner.Worker.
+busy() { grep -qs . "/sys/fs/cgroup/ci.slice/$1/cgroup.procs" && xargs -a "/sys/fs/cgroup/ci.slice/$1/cgroup.procs" -I{} cat /proc/{}/comm 2>/dev/null | grep -q '^Runner.Worker'; }
+# Closes an idle slot. A job that GitHub has just handed to it has no Runner.Worker yet and would be lost, but the listener writes to its log
+# the moment the job arrives: a slot whose log moved a moment ago is left alone until the next round.
+close() {
+    busy "$1" && return 1
+    local dir; dir=$(systemctl show -p WorkingDirectory --value "$1")
+    [ -z "$(find "$dir/_diag" -name 'Runner_*.log' -newermt '-20 seconds' 2>/dev/null)" ] || return 1
+    systemctl stop "$1"
+}
+while sleep 5; do
+    free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+    load=$(cut -d. -f1 /proc/loadavg)
+    idle=() off=() running=0 spare=
+    declare -A waiting=()
+    for u in $(units); do
+        if ! systemctl -q is-active "$u"; then off+=("$u")
+        elif busy "$u"; then running=$((running + 1))
+        else
+            idle+=("$u"); o=$(owner "$u")
+            if [ -n "${waiting[$o]:-}" ]; then spare=$u; fi
+            waiting[$o]=1
+        fi
+    done
+    # Slots that are off and belong to an owner with nothing waiting.
+    wanted=()
+    for u in ${off[@]+"${off[@]}"}; do [ -n "${waiting[$(owner "$u")]:-}" ] || wanted+=("$u"); done
+    if [ "$free" -lt "$STOP_MB" ] || [ "$load" -ge $((threads * 5 / 4)) ]; then
+        for u in ${idle[@]+"${idle[@]}"}; do
+            ! close "$u" || echo "nearly full (${free} MB free, load $load): closed $u"
+        done
+    elif [ ${#wanted[@]} -gt 0 ] && [ "$free" -ge "$START_MB" ] && [ "$load" -lt $((threads * 9 / 10)) ] && [ $((SECONDS - last)) -ge $SETTLE ]; then
+        # The one that was off for longest, so the owners take turns: GitHub also forgets a runner that it has not seen for two weeks.
+        next=$(for u in "${wanted[@]}"; do echo "$(systemctl show -p InactiveEnterTimestampMonotonic --value "$u") $u"; done | sort -n | head -1 | cut -d' ' -f2)
+        echo "room for more (${free} MB free, load $load, $running jobs): opening $next"
+        systemctl start "$next"; last=$SECONDS
+    elif [ -n "$spare" ] && [ $((SECONDS - last)) -ge 300 ]; then
+        ! close "$spare" || echo "one waiting slot per owner is enough: closed $spare"
+        last=$((SECONDS - SETTLE))
+    fi
+    unset waiting
+done

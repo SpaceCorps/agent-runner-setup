@@ -1,0 +1,13 @@
+# Fixed address, so that it stays the same after each restart. Reserve it in the router too.
+# Replace the parts in <>. Save as /etc/netplan/90-fixed-address.yaml, readable by root only.
+network:
+  version: 2
+  ethernets:
+    <interface>:
+      dhcp4: false
+      addresses: [<address>/<prefix-length>]
+      routes:
+        - to: default
+          via: <router-address>
+      nameservers:
+        addresses: [<router-address>, <second-dns-address>]

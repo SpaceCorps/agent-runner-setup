@@ -93,8 +93,7 @@ Delete that file to undo it.
 
 ## 6. Open Runner (optional)
 
-[Open Runner](https://github.com/SpaceCorps/open-runner) runs builds and tests on the box, in containers with limits. You
-need access to its repository. On the box:
+[Open Runner](https://github.com/SpaceCorps/open-runner) runs builds and tests on the box, in containers with limits. On the box:
 
 ```bash
 gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git
@@ -154,6 +153,11 @@ systemctl is-active docker ssh
 systemctl --user is-active open-runner
 open-runner --host local run -- echo works
 ```
+
+## GitHub Actions runners (optional)
+
+[github-runners.md](github-runners.md): runners that open while the box has room, their job hooks, the packages jobs needed,
+Chrome for tests, and a fixed address.
 
 ## Desktop over Chrome Remote Desktop (optional)
 

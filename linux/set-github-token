@@ -1,0 +1,10 @@
+#!/bin/bash
+# Saves the token that Open Runner's GitHub Actions page reads with. What is pasted is not shown.
+file=$HOME/.config/open-runner/github-token
+IFS= read -rsp 'Paste the GitHub token here (it stays hidden), then press Enter: ' token; echo
+token=$(printf %s "$token" | tr -d '[:space:]')
+[[ $token =~ ^[A-Za-z0-9_]+$ ]] || { echo 'That is not a GitHub token. Nothing was saved.'; exit 1; }
+repo=$(grep -oE '"[^"/]+/[^"/]+"' "$HOME/.config/open-runner/config.toml" | head -1 | tr -d '"')
+code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -s -m 15 -o /dev/null -w '%{http_code}' -K - "https://api.github.com/repos/$repo/actions/runs?per_page=1")
+[ "$code" = 200 ] || { echo "GitHub answered $code for $repo. Nothing was saved. Check the owner, the repositories and 'Actions: Read-only'."; exit 1; }
+(umask 077; printf '%s\n' "$token" > "$file") && echo 'Saved, and it works. Reload the GitHub Actions page.'
