@@ -1,0 +1,10 @@
+[Unit]
+Description=Opens GitHub runner slots while the machine has room
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/ci-scaler
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

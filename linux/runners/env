@@ -1,0 +1,7 @@
+CARGO_HOME=/home/ghrunner/SLOT/home/cargo
+RUSTUP_HOME=/home/ghrunner/SLOT/home/rustup
+GIT_CONFIG_GLOBAL=/home/ghrunner/SLOT/home/gitconfig
+GIT_TERMINAL_PROMPT=0
+ACTIONS_RUNNER_HOOK_JOB_STARTED=/home/ghrunner/SLOT/home/job-started.sh
+ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/home/ghrunner/SLOT/home/clean-git.sh
+LANG=en_US.UTF-8
