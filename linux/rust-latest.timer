@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Rust for runner jobs hourly
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

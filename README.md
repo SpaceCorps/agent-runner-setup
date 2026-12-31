@@ -387,6 +387,19 @@ For agents, see Open Runner's [Claude Code notes](https://github.com/SpaceCorps/
 [linux/github-runners.md](linux/github-runners.md). They are separate from Open Runner's pool and are registered on each
 machine.
 
+## Keep Rust at the latest version
+
+Run this on every machine that runs jobs. Each hour it updates the stable toolchain of every idle GitHub runner, makes it that runner's default, and pulls the `rust:1` images that are already there. A repository that needs another version pins it in `rust-toolchain.toml`.
+
+```sh
+cd ~/agent-runner-setup/linux
+sudo install -m 755 rust-latest /usr/local/sbin/rust-latest
+sudo install -m 644 rust-latest.service rust-latest.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now rust-latest.timer
+```
+
+Check it with `sudo systemctl start rust-latest && journalctl -u rust-latest -n 20`.
+
 ## Limits of remote workers
 
 From the code of Open Runner 0.2.2, not observed:
