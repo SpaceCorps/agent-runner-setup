@@ -1,16 +1,29 @@
 # GitHub Actions runners on the box
 
-What the first box, `mm1` (32 threads, 32 GB, Ubuntu 26.04), runs besides [the base setup](README.md). Upper-case words and
-parts in `<>` are yours to fill in.
+Do [the base setup](../README.md) first. This records what the first box, `mm1` (32 threads, 32 GB, Ubuntu 26.04), runs.
+The commands were written from it and have not been replayed on a clean machine. `<...>` and upper-case words are yours
+to fill in; commands run as your own user on the box.
 
-**A job on these runners can take over the box.** The `ghrunner` user is in the `docker` group and may run `apt-get` as
-root. Either one is enough to become root, and so to read what other users keep there, such as a GitHub sign-in. Use them
-only for private repositories whose workflow authors you trust, never for public ones.
+Runners are registered per machine and are not part of Open Runner's pool. A job with `runs-on: mm1` never reaches
+another box: give each runner its machine's name **and** a shared label such as `runner`.
+
+## Pick a model
+
+| | [Isolated runner](#isolated-runner-recommended) | [Shared slots](#shared-slots) |
+| --- | --- | --- |
+| Linux user | one per organisation, no `sudo`, `docker` or `render` | one, `ghrunner`, for all |
+| Jobs that need Docker or `apt-get` | do not work | work |
+| What a job can take over | its own runner user | **the whole box** |
+
+**A job on a shared slot can take over the box**: `ghrunner` is in the `docker` group and may run `apt-get` as root.
+Use such runners only for private repositories whose workflow authors you trust, never for public ones. Keep "allow
+public repositories" off for the runner group in both models. An isolated runner is not a sandbox: a job can change its
+own runner's files and so affect later jobs of that organisation.
 
 ## Packages
 
-Chrome first, from [google.com/chrome](https://www.google.com/chrome/) as a `.deb` (`sudo apt-get install ./google-chrome-stable_current_amd64.deb`);
-it adds Google's package source. Then what jobs needed:
+Chrome first, if tests need it, from [google.com/chrome](https://www.google.com/chrome/) as a `.deb`
+(`sudo apt-get install ./google-chrome-stable_current_amd64.deb`); it adds Google's package source. Then what jobs needed:
 
 ```bash
 sudo apt-get install -y liblttng-ust1t64 pkg-config libssl-dev cmake clang lld unzip zip python3-venv pipx \
@@ -19,101 +32,151 @@ sudo apt-get install -y liblttng-ust1t64 pkg-config libssl-dev cmake clang lld u
   avahi-daemon iputils-arping vulkan-tools acl postgresql-client
 ```
 
-`avahi-daemon`, with its default settings, makes the box answer to `HOSTNAME.local` on the home network.
+`avahi-daemon`, with its default settings, makes the box answer to `HOSTNAME.local` on the local network.
 
-## The runner user
+## Common files
+
+The job hooks empty the runner's global git settings before and after a job, note the repository, and measure what the
+job used for Open Runner's **Costs**. The measuring script comes from
+[Open Runner](https://github.com/SpaceCorps/open-runner#costs):
+
+```bash
+[ -d ~/open-runner ] || git clone https://github.com/SpaceCorps/open-runner ~/open-runner
+sudo install -D -m 755 ~/open-runner/scripts/github-runner-usage.sh /usr/local/lib/open-runner/github-runner-usage.sh
+```
+
+Download the runner (check the SHA-256 against the one on the [release page](https://github.com/actions/runner/releases)):
+
+```bash
+V=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r '.tag_name | ltrimstr("v")')
+curl -fsSL -o /tmp/actions-runner.tar.gz https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz
+sha256sum /tmp/actions-runner.tar.gz
+```
+
+All runners share a memory limit and, at half the normal processor weight, leave room for the rest. **Set `MemoryMax` in
+[runners/ci.slice](runners/ci.slice) to your RAM** (26G is for 32 GB), then:
+
+```bash
+cd ~/agent-runner-setup/linux/runners
+sudo install -m 644 ci.slice /etc/systemd/system/
+```
+
+The registration token is on the organisation's **Settings > Actions > Runners > New runner** page and expires after an
+hour. For a runner group other than `Default`, add `--runnergroup <group>` to `config.sh`.
+
+## Isolated runner (recommended)
+
+```bash
+cd ~/agent-runner-setup/linux/runners
+ORG=<org> CI=ci-<short> BOX=mm2
+sudo useradd --system --create-home --shell /usr/sbin/nologin $CI
+sudo chmod 750 /home/$CI
+sudo -u $CI mkdir -m 700 /home/$CI/.cargo /home/$CI/.rustup
+sudo -u $CI mkdir /home/$CI/actions-runner
+sudo -u $CI tar xzf /tmp/actions-runner.tar.gz -C /home/$CI/actions-runner
+read -rsp 'Registration token: ' TOKEN; echo
+sudo -u $CI sh -c "cd /home/$CI/actions-runner && ./config.sh --unattended --url https://github.com/$ORG --token $TOKEN --name $BOX-$CI-1 --labels $BOX,runner"
+
+paths="s#/home/ghrunner/SLOT/home/cargo#/home/$CI/.cargo#; s#/home/ghrunner/SLOT/home/rustup#/home/$CI/.rustup#; s#/home/ghrunner/SLOT/home#/home/$CI#g"
+sed "$paths" env | sudo -u $CI tee /home/$CI/actions-runner/.env >/dev/null
+for f in job-started.sh clean-git.sh; do
+  sed "$paths" $f | sudo tee /home/$CI/$f >/dev/null && sudo chmod 755 /home/$CI/$f
+done
+echo "/home/$CI/.cargo/bin:/home/$CI/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" |
+  sudo -u $CI tee /home/$CI/actions-runner/.path >/dev/null
+
+sudo sh -c "cd /home/$CI/actions-runner && ./svc.sh install $CI"
+UNIT=$(sudo cat /home/$CI/actions-runner/.service)
+sudo install -D -m 644 10-mm1.conf /etc/systemd/system/$UNIT.d/10-mm1.conf
+sudo systemctl daemon-reload && sudo systemctl enable --now $UNIT
+```
+
+Check: `systemctl is-active $UNIT` says `active`, and GitHub lists the runner as **Idle**.
+
+Workflows that use Rust install a toolchain into this user's `.rustup` (`rustup toolchain install stable`).
+
+## Shared slots
+
+A runner takes one job at a time, so each runner is a slot. Each organisation gets several, in folders under
+`/home/ghrunner`. The user, once:
 
 ```bash
 sudo useradd --create-home --shell /bin/bash ghrunner
+sudo chmod 750 /home/ghrunner
 sudo usermod -aG docker,render ghrunner
 echo 'ghrunner ALL=(root) NOPASSWD: /usr/bin/apt-get' | sudo tee /etc/sudoers.d/ghrunner-apt
 sudo chmod 440 /etc/sudoers.d/ghrunner-apt && sudo visudo -c
 ```
 
-## Slots
-
-A runner takes one job at a time, so each runner is a slot. The runners belong to organisations (the `Default` runner
-group, public repositories not allowed), and each organisation has several slots in its own folders under `/home/ghrunner`.
-All carry the label `mm1` besides `self-hosted`, `Linux` and `X64`.
-
-For each slot, with `SLOT` a folder name such as `r1` and `NAME` such as `mm1-1`: unpack the
-[runner](https://github.com/actions/runner/releases) into `/home/ghrunner/SLOT` as `ghrunner`, then, in that folder:
+For each slot (`SLOT` a folder name such as `r1`, unique on the box):
 
 ```bash
-./config.sh --unattended --url https://github.com/ORG --token REGISTRATION_TOKEN --name NAME --labels mm1
-sudo ./svc.sh install ghrunner
+cd ~/agent-runner-setup/linux/runners
+ORG=<org> SLOT=r1 NAME=mm2-1 BOX=mm2
+H=/home/ghrunner/$SLOT
+sudo -u ghrunner mkdir -p $H/home/cargo
+sudo -u ghrunner tar xzf /tmp/actions-runner.tar.gz -C $H
+read -rsp 'Registration token: ' TOKEN; echo
+sudo -u ghrunner sh -c "cd $H && ./config.sh --unattended --url https://github.com/$ORG --token $TOKEN --name $NAME --labels $BOX,runner"
+
+sed "s/SLOT/$SLOT/g" env | sudo -u ghrunner tee $H/.env >/dev/null
+for f in job-started.sh clean-git.sh; do
+  sed "s/SLOT/$SLOT/g" $f | sudo -u ghrunner tee $H/home/$f >/dev/null && sudo chmod 755 $H/home/$f
+done
+echo "$H/home/cargo/bin:/home/ghrunner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin" |
+  sudo -u ghrunner tee $H/.path >/dev/null
+# each cargo run compiles and links at most this many at once, so parallel jobs do not swamp memory and disk
+printf '[build]\njobs = 8\n' | sudo -u ghrunner tee $H/home/cargo/config.toml >/dev/null
+sudo -u ghrunner env CARGO_HOME=$H/home/cargo RUSTUP_HOME=$H/home/rustup sh -c 'cd / && rustup set profile minimal && rustup default stable'
+
+sudo sh -c "cd $H && ./svc.sh install ghrunner"
+UNIT=$(sudo cat $H/.service)
+sudo install -D -m 644 10-mm1.conf /etc/systemd/system/$UNIT.d/10-mm1.conf
+sudo systemctl daemon-reload
 ```
 
-The registration token is on the organisation's **Settings > Actions > Runners > New runner** page.
+`svc.sh install` enables the service. Start the first slot or two of each organisation with
+`sudo systemctl enable --now $UNIT`; turn the others off with `sudo systemctl disable $UNIT`, and the scaler starts them.
 
-Each slot has its own Rust and git settings, in `SLOT/home`:
-
-| File here | Goes to |
-| --- | --- |
-| [runners/env](runners/env) | `SLOT/.env` |
-| [runners/job-started.sh](runners/job-started.sh) | `SLOT/home/job-started.sh`, executable |
-| [runners/clean-git.sh](runners/clean-git.sh) | `SLOT/home/clean-git.sh`, executable |
-| [runners/10-mm1.conf](runners/10-mm1.conf) | `/etc/systemd/system/actions.runner.ORG.NAME.service.d/10-mm1.conf` |
-
-Replace `SLOT` in the first three. `SLOT/.path` is the `PATH` of the jobs; it starts with `SLOT/home/cargo/bin` and
-`/home/ghrunner/.local/bin`. Give each slot a `rustup` with the stable toolchain in its `home` folder.
-
-### Job hooks and costs
-
-The hooks empty the slot's global git settings before and after a job, note which repository the job is from, and measure
-what it used for Open Runner's **Costs**. The measuring script comes from Open Runner, which
-[documents it](https://github.com/SpaceCorps/open-runner#costs):
-
-```bash
-sudo install -D -m 755 open-runner/scripts/github-runner-usage.sh /usr/local/lib/open-runner/github-runner-usage.sh
-```
+Check: `systemctl is-active $UNIT`, and GitHub lists the started runners as **Idle**.
 
 ## Opening slots while there is room
 
 [runners/ci-scaler](runners/ci-scaler) keeps one idle runner per organisation while there is memory and processor time for
-another job, and closes idle ones when the box is nearly full. It never stops a busy one. [runners/ci.slice](runners/ci.slice)
-limits all runners together to 26 GB, at half the normal processor weight. From the `linux/runners` folder:
+another job, and closes idle ones when the box is nearly full. It never stops a busy one. `START_MB` and `STOP_MB` at its
+top are for 32 GB: scale them with your RAM.
 
 ```bash
+cd ~/agent-runner-setup/linux/runners
 sudo install -m 755 ci-scaler /usr/local/sbin/ci-scaler
-sudo install -m 644 ci-scaler.service ci.slice /etc/systemd/system/
+sudo install -m 644 ci-scaler.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ci-scaler
 ```
 
-Enable only the first slot or two of each organisation (`sudo systemctl enable --now actions.runner.ORG.NAME`). Leave the
-others disabled; the scaler starts them.
+Check: `systemctl is-active ci-scaler`; `journalctl -u ci-scaler` shows slots it opens and closes.
 
 ## Chrome without a mouse
 
 Headless Chrome on a box without a mouse reports no pointer, so pages hide what a desktop shows.
-[chrome-wrapper.sh](chrome-wrapper.sh) says there is one. From the `linux` folder:
+[chrome-wrapper.sh](chrome-wrapper.sh) says there is one:
 
 ```bash
-sudo install -D -m 755 chrome-wrapper.sh /usr/local/lib/mm1-chrome/google-chrome
+sudo install -D -m 755 ~/agent-runner-setup/linux/chrome-wrapper.sh /usr/local/lib/mm1-chrome/google-chrome
 sudo update-alternatives --install /usr/bin/google-chrome google-chrome /usr/local/lib/mm1-chrome/google-chrome 300
 ```
 
 It works for programs that start `google-chrome`, not `google-chrome-stable`. Undo:
 `sudo update-alternatives --remove google-chrome /usr/local/lib/mm1-chrome/google-chrome`.
 
-## Fixed address
+## Optional: package cache for runner jobs
 
-Fill in [90-fixed-address.yaml](90-fixed-address.yaml), then:
+`mm1` does **not** use this, so it is untested here. Open Runner's
+[github-runner-cache.sh](https://github.com/SpaceCorps/open-runner/blob/main/scripts/github-runner-cache.sh) points a
+job's cargo and pnpm at the shared cache; call it from the job-started hook as it describes. It reads
+`/etc/open-runner/package_cache`, which on a worker you create by hand with the cache's URL as its one line.
 
-```bash
-sudo install -m 600 90-fixed-address.yaml /etc/netplan/90-fixed-address.yaml
-sudo netplan try
-```
+## Desktop over Chrome Remote Desktop (optional)
 
-`ip route` shows the interface and the router. The installer's `00-installer-config.yaml` stays.
-
-## Token for the web page
-
-Instead of `nano` in [step 6](README.md#github-actions-on-the-page-optional), [set-github-token](set-github-token) asks for the token
-without showing it, checks it against the first repository in Open Runner's settings, and saves it:
-
-```bash
-install -D -m 755 set-github-token ~/.local/bin/set-github-token
-~/.local/bin/set-github-token && systemctl --user restart open-runner
-```
+A server has no desktop. If you want one, install a light desktop such as Xfce and Google's Chrome Remote Desktop
+package, then follow <https://remotedesktop.google.com/headless>.
