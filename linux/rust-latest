@@ -1,0 +1,22 @@
+#!/bin/sh
+# Keeps the latest stable Rust on a runner machine. Run hourly, as root.
+# A GitHub runner that is running a job is left alone until the next run.
+set -u
+
+for slot in /home/ghrunner/*/; do
+    slot=${slot%/}
+    [ -d "$slot/home/rustup" ] || continue
+    if pgrep -f "^$slot/bin/Runner\.Worker" >/dev/null; then
+        echo "${slot##*/}: busy, skipped"
+        continue
+    fi
+    rustup="sudo -u ghrunner env HOME=$slot/home RUSTUP_HOME=$slot/home/rustup CARGO_HOME=$slot/home/cargo /usr/bin/rustup"
+    # A job can leave an older default behind. Repositories that need one pin it in rust-toolchain.toml.
+    $rustup update stable --no-self-update >/dev/null 2>&1 && $rustup default stable >/dev/null 2>&1 &&
+        echo "${slot##*/}: $($rustup run stable rustc --version)" || echo "${slot##*/}: update failed"
+done
+
+# Images of Open Runner's Rust jobs. A job uses the local image, so an old one would stay.
+for image in $(docker images --format '{{.Repository}}:{{.Tag}}' rust | grep -E '^rust:1(-[a-z]+)?$'); do
+    docker pull -q "$image" >/dev/null && echo "$image: pulled" || echo "$image: pull failed"
+done
