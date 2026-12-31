@@ -95,6 +95,18 @@ Host mm2
 
 Check: `ssh mm2 hostname` prints the name without asking for the box's password.
 
+**Password sign-in over SSH stays on** after this, and no firewall is turned on. Never forward port 22 from your router.
+Optional, once the check above passes, to accept keys only (on the box, `ssh mm2`):
+
+```bash
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-keys-only.conf
+sudo sshd -t && sudo systemctl restart ssh
+sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication) '    # both say no
+```
+
+Keep that session open until a second `ssh mm2 hostname` works. A further computer's key then has to be added from one
+that already signs in.
+
 ### 5. Run the setup script
 
 On the box (`ssh mm2`). Read [linux/setup.sh](linux/setup.sh) first.
@@ -106,8 +118,9 @@ sudo reboot
 ```
 
 It turns off automatic updates (**security patches then wait for you**) and sleep, stops unplugged network ports from
-delaying each start, installs SSH, Docker, Git, the GitHub CLI, `jq` and `rustup`, adds you to the `docker` group and
-lets your services run without a sign-in. Running it again is safe. Docker is Ubuntu's `docker.io` with default settings;
+delaying each start, installs SSH, Docker, Git, the GitHub CLI, `jq` and `rustup`, adds you to the `docker` group (**as
+good as root**: anything running as your user can take over the box) and the `render` group, and lets your services run
+without a sign-in. Running it again is safe. Docker is Ubuntu's `docker.io` with default settings;
 no firewall is turned on.
 
 Check, after signing in again:
@@ -141,11 +154,13 @@ Delete that file to undo it.
 
 ### 6. Fix the address
 
-Reserve the address in the router's DHCP settings. To also set it on the box, fill in
-[linux/90-fixed-address.yaml](linux/90-fixed-address.yaml) (`ip route` shows the interface and router), then:
+Reserve the address in the router's DHCP settings. To also set it on the box, copy
+[linux/90-fixed-address.yaml](linux/90-fixed-address.yaml) and fill in the copy, not the file in this repository
+(`ip route` shows the interface and router):
 
 ```bash
 sudo install -m 600 ~/agent-runner-setup/linux/90-fixed-address.yaml /etc/netplan/90-fixed-address.yaml
+sudoedit /etc/netplan/90-fixed-address.yaml
 sudo netplan try          # press Enter to keep it; otherwise it is undone after two minutes
 ```
 
@@ -208,8 +223,10 @@ Check: the last command prints `ok`.
 From any client, or on the coordinator with `~/.cargo/bin/open-runner --host local`:
 
 ```bash
-open-runner worker add mm2 mm2 --budget 24G      # name, SSH destination, memory for jobs (default: 75% of RAM)
+open-runner worker add mm2 mm2 --budget <memory>   # name, SSH destination, memory for jobs
 ```
+
+Leave `--budget` out for 75% of RAM; `24G` suits a 32 GB box.
 
 **Jobs of everyone using the instance can land on it from this moment.** This only records the worker on the coordinator.
 To change the address or budget, remove it and add it again. If the machine will also run GitHub runners, set the budget
@@ -244,8 +261,16 @@ Check: the web page's **Task Manager** shows `mm2`.
 
 ### Removing a worker
 
-`open-runner worker remove mm2` (refused while a job runs on it). Then by hand: on the worker
-`sudo userdel --remove openrunner`, and on the coordinator the `Host mm2` block and `ssh-keygen -R <address>`.
+`open-runner worker remove mm2` (refused while a job runs on it). Then on the worker, ending the user's processes first
+(`userdel` refuses while there are any):
+
+```bash
+sudo loginctl disable-linger openrunner
+sudo loginctl terminate-user openrunner
+sleep 5 && sudo userdel --remove openrunner
+```
+
+On the coordinator, delete the `Host mm2` block and run `ssh-keygen -R <address>`.
 
 ## Path B: first machine of a new instance
 
@@ -286,7 +311,13 @@ Or a fixed number such as `24G` for a 32 GB box. Check: `open-runner --host loca
 ### B4. The web page
 
 `set-login` asks you for a password. **Whoever signs in can run any command on the box**, and the page is not encrypted:
-use a password you use nowhere else, and never open the port to the internet.
+use a password you use nowhere else, and never open the port to the internet. The service listens on the address of the
+default route, so check first that it is a private one (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`). **Do not use it
+on a machine with a public address**, such as a rented server.
+
+```bash
+ip -j -4 route get 1.1.1.1 | jq -r '.[0].prefsrc'
+```
 
 ```bash
 open-runner set-login <name>
@@ -299,7 +330,8 @@ Check: reboot, then `http://<address>:7878/` opens from another computer without
 
 ### B5. Optional: shared package cache
 
-One cache of crates and npm packages for all jobs and workers. Plain HTTP with no login: private networks only.
+One cache of crates and npm packages for all jobs and workers. Plain HTTP with no login: private networks only. Anyone on
+the network can reach it, jobs included, and builds trust what it serves: enable it only where you trust every device.
 
 ```bash
 sudo install -d -o "$USER" -m 755 /etc/open-runner      # lets GitHub runners read the address
@@ -323,16 +355,28 @@ install -D -m 755 ~/agent-runner-setup/linux/set-github-token ~/.local/bin/set-g
 Check: the script says it works, and the page lists queued GitHub jobs. Open Runner's
 [README](https://github.com/SpaceCorps/open-runner) covers costs and sending metrics elsewhere.
 
+### B7. Optional: its Task Manager page
+
+```bash
+cargo install --locked --git https://github.com/SpaceCorps/RustTaskManager rtm-cli    # Rust 1.95 or newer
+```
+
+Check: the web page's **Task Manager** shows the box.
+
 Workers for this instance are added with path A.
 
 ## Use it from another computer
 
+**The key you add here gives that computer a full shell on the coordinator**, including its GitHub sign-in, root through
+Docker, and access to the workers. Add only your own computers and agents you trust with all of that.
+
 Install the client from [Open Runner's releases](https://github.com/SpaceCorps/open-runner/releases/latest), and add the
-computer's public SSH key to `~/.ssh/authorized_keys` of the coordinator's user. Then set, at the top of
-`~/.config/open-runner/config.toml`:
+computer's public SSH key to `~/.ssh/authorized_keys` of the coordinator's user. Give the coordinator a `Host` block in
+the computer's `~/.ssh/config`, as in step 4, with its address, user and `IdentityFile`. Then set, at the top of
+`~/.config/open-runner/config.toml`, that block's name:
 
 ```toml
-host = "<user>@<coordinator-address>"
+host = "<ssh alias>"
 ```
 
 (or `OPEN_RUNNER_HOST`). Check: `open-runner check`. Keep clients up to date: the client supplies the job scripts.

@@ -62,7 +62,8 @@ sudo install -m 644 ci.slice /etc/systemd/system/
 ```
 
 The registration token is on the organisation's **Settings > Actions > Runners > New runner** page and expires after an
-hour. For a runner group other than `Default`, add `--runnergroup <group>` to `config.sh`.
+hour. `config.sh` below asks for it: paste it at the prompt, not into the command, where `sudo`'s log and other users of
+the box (running jobs included) could read it. It then asks for the runner group and work folder; Enter takes the default.
 
 ## Isolated runner (recommended)
 
@@ -74,8 +75,7 @@ sudo chmod 750 /home/$CI
 sudo -u $CI mkdir -m 700 /home/$CI/.cargo /home/$CI/.rustup
 sudo -u $CI mkdir /home/$CI/actions-runner
 sudo -u $CI tar xzf /tmp/actions-runner.tar.gz -C /home/$CI/actions-runner
-read -rsp 'Registration token: ' TOKEN; echo
-sudo -u $CI sh -c "cd /home/$CI/actions-runner && ./config.sh --unattended --url https://github.com/$ORG --token $TOKEN --name $BOX-$CI-1 --labels $BOX,runner"
+sudo -u $CI sh -c "cd /home/$CI/actions-runner && ./config.sh --url https://github.com/$ORG --name $BOX-$CI-1 --labels $BOX,runner"
 
 paths="s#/home/ghrunner/SLOT/home/cargo#/home/$CI/.cargo#; s#/home/ghrunner/SLOT/home/rustup#/home/$CI/.rustup#; s#/home/ghrunner/SLOT/home#/home/$CI#g"
 sed "$paths" env | sudo -u $CI tee /home/$CI/actions-runner/.env >/dev/null
@@ -116,8 +116,7 @@ ORG=<org> SLOT=r1 NAME=mm2-1 BOX=mm2
 H=/home/ghrunner/$SLOT
 sudo -u ghrunner mkdir -p $H/home/cargo
 sudo -u ghrunner tar xzf /tmp/actions-runner.tar.gz -C $H
-read -rsp 'Registration token: ' TOKEN; echo
-sudo -u ghrunner sh -c "cd $H && ./config.sh --unattended --url https://github.com/$ORG --token $TOKEN --name $NAME --labels $BOX,runner"
+sudo -u ghrunner sh -c "cd $H && ./config.sh --url https://github.com/$ORG --name $NAME --labels $BOX,runner"
 
 sed "s/SLOT/$SLOT/g" env | sudo -u ghrunner tee $H/.env >/dev/null
 for f in job-started.sh clean-git.sh; do
@@ -126,7 +125,7 @@ done
 echo "$H/home/cargo/bin:/home/ghrunner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin" |
   sudo -u ghrunner tee $H/.path >/dev/null
 # each cargo run compiles and links at most this many at once, so parallel jobs do not swamp memory and disk
-printf '[build]\njobs = 8\n' | sudo -u ghrunner tee $H/home/cargo/config.toml >/dev/null
+echo CARGO_BUILD_JOBS=8 | sudo -u ghrunner tee -a $H/.env >/dev/null
 sudo -u ghrunner env CARGO_HOME=$H/home/cargo RUSTUP_HOME=$H/home/rustup sh -c 'cd / && rustup set profile minimal && rustup default stable'
 
 sudo sh -c "cd $H && ./svc.sh install ghrunner"
@@ -139,6 +138,22 @@ sudo systemctl daemon-reload
 `sudo systemctl enable --now $UNIT`; turn the others off with `sudo systemctl disable $UNIT`, and the scaler starts them.
 
 Check: `systemctl is-active $UNIT`, and GitHub lists the started runners as **Idle**.
+
+## Removing a runner
+
+`svc.sh` sits in a folder the runner's user can change. **Once a runner has taken jobs, do not run it with `sudo` again**
+(to uninstall or reinstall): a job may have rewritten it. Instead, take the service's name from
+`systemctl list-unit-files 'actions.runner.*'`:
+
+```bash
+UNIT=<service name ending in .service>
+sudo systemctl disable --now "${UNIT:?}"
+sudo rm -r "/etc/systemd/system/${UNIT:?}" "/etc/systemd/system/${UNIT:?}.d"
+sudo systemctl daemon-reload
+```
+
+Then delete the slot's folder, or for an isolated runner its user (`sudo userdel --remove $CI`), and remove the runner on
+GitHub's runners page.
 
 ## Opening slots while there is room
 
@@ -173,10 +188,25 @@ It works for programs that start `google-chrome`, not `google-chrome-stable`. Un
 
 `mm1` does **not** use this, so it is untested here. Open Runner's
 [github-runner-cache.sh](https://github.com/SpaceCorps/open-runner/blob/main/scripts/github-runner-cache.sh) points a
-job's cargo and pnpm at the shared cache; call it from the job-started hook as it describes. It reads
-`/etc/open-runner/package_cache`, which on a worker you create by hand with the cache's URL as its one line.
+job's cargo and pnpm at the shared cache. Install it and call it from each runner's job-started hook
+(`/home/ghrunner/SLOT/home/job-started.sh` for a shared slot, `/home/ci-<short>/job-started.sh` for an isolated runner):
+
+```bash
+[ -d ~/open-runner ] || git clone https://github.com/SpaceCorps/open-runner ~/open-runner
+sudo install -D -m 755 ~/open-runner/scripts/github-runner-cache.sh /usr/local/lib/open-runner/github-runner-cache.sh
+echo 'sh /usr/local/lib/open-runner/github-runner-cache.sh || true' | sudo tee -a <path to job-started.sh>
+```
+
+It reads `/etc/open-runner/package_cache`, which on a worker you create by hand with the cache's URL as its one line.
+
+The script leaves a cargo `config.toml` that it did not write alone, and then does **nothing, for pnpm too**, without a
+message. So a runner's `CARGO_HOME` must hold none of your own. That is why the slot steps above limit jobs with
+`CARGO_BUILD_JOBS` in `.env`; `mm1`'s slots use a `config.toml` for it, which would have to go first.
 
 ## Desktop over Chrome Remote Desktop (optional)
 
 A server has no desktop. If you want one, install a light desktop such as Xfce and Google's Chrome Remote Desktop
 package, then follow <https://remotedesktop.google.com/headless>.
+
+**This opens the box to control from anywhere, not only your network**: whoever holds that Google account and the PIN gets
+in. Use 2-step verification on the account, set it up only for your own user, or skip it.

@@ -11,8 +11,8 @@ Carry out [README.md](README.md) step by step. Run each step's check before the 
 ## Only the human does
 
 Steps 1 to 3 (BIOS, stick boot, installer), any password prompt, the router, the web page's login, browser sign-ins and
-the creation of tokens or keys. Give them the exact command and wait. Never ask for a password or token in the chat, and
-never print or copy the contents of key, token or login files.
+the creation of tokens or keys, including running `config.sh`, which asks for the registration token. Give them the exact
+command and wait. Never ask for a password or token in the chat, and never print or copy the contents of key, token or login files.
 
 `sudo` asks for a password over SSH unless the human turned that off (README, step 5). Then they run the `sudo` commands.
 
